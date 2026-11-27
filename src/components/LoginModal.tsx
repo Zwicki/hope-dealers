@@ -10,6 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import { UserAccount } from '../types/hopeDealers';
+import {
+  signInWithEmailEcosystem,
+  signInWithGoogleEcosystem,
+} from '../services/firebaseEcosystem';
 
 interface LoginModalProps {
   isOpen: boolean;
@@ -32,14 +36,46 @@ export const LoginModal: React.FC<LoginModalProps> = ({
   const [volunteerName, setVolunteerName] = useState('');
   const [enteredTeamCode, setEnteredTeamCode] = useState('');
   const [error, setError] = useState('');
+  const [isSigningIn, setIsSigningIn] = useState(false);
 
   if (!isOpen) return null;
 
-  const handleAccountLogin = (e: React.FormEvent) => {
+  const handleGoogleEcosystemLogin = async () => {
+    setError('');
+    setIsSigningIn(true);
+    try {
+      const account = await signInWithGoogleEcosystem();
+      onLoginSuccess(account);
+      onClose();
+    } catch (err: any) {
+      setError(
+        err?.message ||
+          'Google Sign-In was cancelled or blocked. You can also sign in with Email & Password or Quick Team PIN.'
+      );
+    } finally {
+      setIsSigningIn(false);
+    }
+  };
+
+  const handleAccountLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setIsSigningIn(true);
 
     const trimmedEmail = email.trim().toLowerCase();
+
+    // 1. Try Unified Firebase Auth SSO first (shared across Progress Path, PUSH, and Hope Dealers)
+    try {
+      const fbAccount = await signInWithEmailEcosystem(trimmedEmail, password);
+      onLoginSuccess(fbAccount);
+      onClose();
+      setIsSigningIn(false);
+      return;
+    } catch {
+      // Fall through to existing local Hope Dealers accounts for legacy volunteers
+    }
+
+    // 2. Fallback to existing Hope Dealers portal accounts
     const matched = users.find(
       (u) =>
         u.active &&
@@ -47,8 +83,10 @@ export const LoginModal: React.FC<LoginModalProps> = ({
         u.password === password
     );
 
+    setIsSigningIn(false);
+
     if (!matched) {
-      setError('Invalid email or password. Please check your credentials.');
+      setError('Invalid email or password. Please check your credentials or use Google SSO.');
       return;
     }
 
@@ -156,7 +194,28 @@ export const LoginModal: React.FC<LoginModalProps> = ({
           )}
 
           {mode === 'account' ? (
-            <form onSubmit={handleAccountLogin} className="space-y-4">
+            <div className="space-y-4">
+              <button
+                type="button"
+                disabled={isSigningIn}
+                onClick={handleGoogleEcosystemLogin}
+                className="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-extrabold text-sm shadow flex items-center justify-center gap-2 transition"
+              >
+                <ShieldCheck className="w-4 h-4 text-emerald-600" />
+                <span>
+                  {isSigningIn
+                    ? 'Signing in...'
+                    : 'Continue with Google (Unified SSO)'}
+                </span>
+              </button>
+
+              <div className="flex items-center gap-2 text-[11px] text-slate-500">
+                <div className="flex-1 h-px bg-slate-800" />
+                <span>or email &amp; password</span>
+                <div className="flex-1 h-px bg-slate-800" />
+              </div>
+
+              <form onSubmit={handleAccountLogin} className="space-y-4">
               <div>
                 <label className="block text-xs font-bold text-slate-300 mb-1.5">
                   Email Address
@@ -193,11 +252,13 @@ export const LoginModal: React.FC<LoginModalProps> = ({
 
               <button
                 type="submit"
-                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-phoenix-500 to-phoenix-600 hover:from-phoenix-600 hover:to-phoenix-700 text-white font-extrabold text-sm shadow-lg shadow-phoenix-600/30 transition"
+                disabled={isSigningIn}
+                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-phoenix-500 to-phoenix-600 hover:from-phoenix-600 hover:to-phoenix-700 disabled:opacity-50 text-white font-extrabold text-sm shadow-lg shadow-phoenix-600/30 transition"
               >
-                Sign In to Hope Dealers
+                {isSigningIn ? 'Signing In...' : 'Sign In to Hope Dealers'}
               </button>
             </form>
+            </div>
           ) : (
             <form onSubmit={handleQuickCodeLogin} className="space-y-4">
               <p className="text-xs text-slate-400 leading-relaxed">

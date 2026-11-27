@@ -1,0 +1,435 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // =========================================================================
+    // UNIFIED ECOSYSTEM FIRESTORE SECURITY RULES (v1.0.0)
+    // Single Source of Truth for:
+    //   1. Progress Path (Clinical EHR — Invite-Only, Strict HIPAA PHI)
+    //   2. PUSH for Recovery (Client Recovery Bridge)
+    //   3. Hope Dealers (Community & Nonprofit — Zero PHI)
+    //
+    // Project:  gen-lang-client-0262683249
+    // Database: ai-studio-pushforrecovery-266b51cc-47ce-45d9-8a5c-8c9f3d08c846
+    // =========================================================================
+
+    // Global Safety Net: Default-deny all paths
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Core Auth Helpers ---
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function userEmailLower() {
+      return isSignedIn() && request.auth.token.email != null
+        ? request.auth.token.email.lower()
+        : '';
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-\\.:@]+$');
+    }
+
+    function isSuperAdmin() {
+      return isSignedIn() && userEmailLower() == 'rfannin25@gmail.com';
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // --- Canonical User Doc Helper ---
+    function userDocExists() {
+      return isSignedIn() && exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function userDocData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    // --- Layer 2 (Progress Path Clinical EHR) Helpers ---
+    function hasProgressPathAccount() {
+      return isSignedIn() && (
+        isSuperAdmin() ||
+        (
+          exists(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())) &&
+          get(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())).data.status == 'active'
+        ) ||
+        (
+          userDocExists() &&
+          'appRoles' in userDocData() &&
+          userDocData().appRoles is map &&
+          userDocData().appRoles.progressPath in ['super_admin', 'admin', 'supervisor', 'clinician'] &&
+          userDocData().status == 'active'
+        )
+      );
+    }
+
+    function isProgressPathSupervisorOrAdmin() {
+      return isSignedIn() && (
+        isSuperAdmin() ||
+        (
+          exists(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())) &&
+          get(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())).data.status == 'active' &&
+          get(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())).data.role in ['super_admin', 'admin', 'supervisor']
+        ) ||
+        (
+          userDocExists() &&
+          'appRoles' in userDocData() &&
+          userDocData().appRoles is map &&
+          userDocData().appRoles.progressPath in ['super_admin', 'admin', 'supervisor'] &&
+          userDocData().status == 'active'
+        )
+      );
+    }
+
+    function isClinicianOrAdmin() {
+      return isSignedIn() && (
+        isAdmin() ||
+        isSuperAdmin() ||
+        hasProgressPathAccount() ||
+        (
+          userDocExists() &&
+          (
+            userDocData().role in ['counselor', 'clinical_director', 'admin', 'super_admin'] ||
+            (
+              'appRoles' in userDocData() &&
+              userDocData().appRoles is map &&
+              userDocData().appRoles.pushForRecovery in ['counselor', 'admin']
+            )
+          )
+        )
+      );
+    }
+
+    // --- Layer 4 (Hope Dealers Community) Helpers ---
+    function isHopeDealersStaff() {
+      return isSignedIn() && (
+        isSuperAdmin() ||
+        (
+          userDocExists() &&
+          'appRoles' in userDocData() &&
+          userDocData().appRoles is map &&
+          userDocData().appRoles.hopeDealers in ['admin', 'coordinator']
+        )
+      );
+    }
+
+    // --- Entity Validation Helpers ---
+    function isValidUserProfile(data) {
+      return data.email is string && data.email.size() <= 256 &&
+        data.role in ['user', 'counselor', 'clinical_director', 'admin', 'super_admin'] &&
+        (
+          ('name' in data && data.name is string && data.name.size() <= 128) ||
+          ('profile' in data && data.profile is map && 'name' in data.profile && data.profile.name is string && data.profile.name.size() <= 128)
+        );
+    }
+
+    function isSelfNonEscalatingUserCreate(data) {
+      return data.role == 'user' &&
+        (
+          !('appRoles' in data) ||
+          (
+            data.appRoles is map &&
+            (!('progressPath' in data.appRoles) || data.appRoles.progressPath == 'none') &&
+            (!('pushForRecovery' in data.appRoles) || data.appRoles.pushForRecovery in ['client', 'none']) &&
+            (!('hopeDealers' in data.appRoles) || data.appRoles.hopeDealers in ['member', 'none'])
+          )
+        );
+    }
+
+    function isSelfNonEscalatingUserUpdate(inc, ext) {
+      return inc.role == ext.role &&
+        inc.email == ext.email &&
+        (
+          !('appRoles' in inc) ||
+          ('appRoles' in ext && inc.appRoles == ext.appRoles) ||
+          (!('appRoles' in ext) && isSelfNonEscalatingUserCreate(inc))
+        );
+    }
+
+    function isValidJournalEntry(data, userId) {
+      return data.id is string && isValidId(data.id) &&
+        data.userId == userId &&
+        data.title is string && data.title.size() <= 200 &&
+        data.content is string && data.content.size() <= 30000 &&
+        data.date is string && data.date.size() <= 64;
+    }
+
+    function isValidInventorySubmission(data, userId) {
+      return data.id is string && isValidId(data.id) &&
+        data.userId == userId &&
+        data.date is string && data.date.size() <= 64 &&
+        data.awayTeamScore is number &&
+        data.homeTeamScore is number;
+    }
+
+    function isValidAwareResult(data, userId) {
+      return data.id is string && isValidId(data.id) &&
+        data.userId == userId &&
+        data.date is string && data.date.size() <= 64 &&
+        data.score is number;
+    }
+
+    function isValidAppSettings(data, userId) {
+      return data.userId == userId &&
+        data.voiceName is string && data.voiceName.size() <= 64;
+    }
+
+    function isValidVideo(data) {
+      return data.id is string && isValidId(data.id) &&
+        data.type in ['youtube', 'uploaded'] &&
+        data.url is string && data.url.size() <= 500000 &&
+        data.title is string && data.title.size() <= 200;
+    }
+
+    function ownsRecord(data) {
+      return isSignedIn() && (
+        ('userId' in data && data.userId == request.auth.uid) ||
+        ('clientId' in data && data.clientId == request.auth.uid) ||
+        ('userEmail' in data && data.userEmail is string && data.userEmail.lower() == userEmailLower())
+      );
+    }
+
+    // =========================================================================
+    // LAYER 2: PROGRESS PATH CLINICAL EHR (Invite-Only Strict PHI)
+    // =========================================================================
+
+    match /progressPathUsers/{emailId} {
+      allow get: if isSignedIn() && (isProgressPathSupervisorOrAdmin() || userEmailLower() == emailId);
+      allow list: if isProgressPathSupervisorOrAdmin();
+      allow create, update, delete: if isSuperAdmin();
+    }
+
+    match /clients/{clientId} {
+      allow read, write: if isProgressPathSupervisorOrAdmin() || (
+        hasProgressPathAccount() && (
+          resource == null ||
+          resource.data.assignedClinicianEmail == userEmailLower() ||
+          (resource.data.sharedWithEmails is list && userEmailLower() in resource.data.sharedWithEmails)
+        )
+      );
+
+      match /clinicalRecords/{docId} {
+        allow read, write: if hasProgressPathAccount();
+      }
+    }
+
+    match /sessions/{sessionId} {
+      allow read, write: if hasProgressPathAccount();
+    }
+
+    match /assessments/{assessmentId} {
+      allow read, write: if hasProgressPathAccount();
+    }
+
+    match /progressPathTemplates/{templateId} {
+      allow read, write: if hasProgressPathAccount();
+    }
+
+    match /clinicianProfiles/{profileId} {
+      allow read, write: if hasProgressPathAccount();
+    }
+
+    // =========================================================================
+    // LAYER 1 & LAYER 3: CANONICAL IDENTITY & SHARED RECOVERY BRIDGE
+    // =========================================================================
+
+    match /users/{userId} {
+      // HIPAA HARDENED: Only owner, authorized clinicians/admins, or Hope Dealers staff (for get)
+      // Listing the full user directory is restricted strictly to clinicians/admins.
+      allow get: if isOwner(userId) || isClinicianOrAdmin() || isHopeDealersStaff();
+      allow list: if isClinicianOrAdmin();
+
+      allow create: if isValidId(userId) &&
+        isValidUserProfile(incoming()) && (
+          isClinicianOrAdmin() ||
+          (isOwner(userId) && isSelfNonEscalatingUserCreate(incoming()))
+        );
+
+      allow update: if isValidId(userId) && (
+        isClinicianOrAdmin() ||
+        (
+          isOwner(userId) &&
+          isValidUserProfile(incoming()) &&
+          isSelfNonEscalatingUserUpdate(incoming(), existing())
+        )
+      );
+
+      allow delete: if isSuperAdmin();
+
+      match /journalEntries/{entryId} {
+        allow get, list: if isOwner(userId) || isClinicianOrAdmin();
+        allow create: if (isOwner(userId) || isAdmin()) &&
+          isValidId(entryId) &&
+          isValidJournalEntry(incoming(), userId);
+        allow update: if (isOwner(userId) || isAdmin()) &&
+          isValidId(entryId) &&
+          isValidJournalEntry(incoming(), userId) &&
+          incoming().userId == existing().userId;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /inventorySubmissions/{submissionId} {
+        allow get, list: if isOwner(userId) || isClinicianOrAdmin();
+        allow create: if (isOwner(userId) || isAdmin()) &&
+          isValidId(submissionId) &&
+          isValidInventorySubmission(incoming(), userId);
+        allow update: if (isOwner(userId) || isAdmin()) &&
+          isValidId(submissionId) &&
+          isValidInventorySubmission(incoming(), userId);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /awareResults/{resultId} {
+        allow get, list: if isOwner(userId) || isClinicianOrAdmin();
+        allow create: if (isOwner(userId) || isAdmin()) &&
+          isValidId(resultId) &&
+          isValidAwareResult(incoming(), userId);
+        allow update: if (isOwner(userId) || isAdmin()) &&
+          isValidId(resultId) &&
+          isValidAwareResult(incoming(), userId);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /settings/{settingId} {
+        allow get, list: if isOwner(userId) || isClinicianOrAdmin();
+        allow create, update: if (isOwner(userId) || isAdmin()) &&
+          isValidId(settingId) &&
+          isValidAppSettings(incoming(), userId);
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /relapsePlan/{planId} {
+        allow get, list: if isOwner(userId) || isClinicianOrAdmin();
+        allow create, update: if (isOwner(userId) || isClinicianOrAdmin()) &&
+          isValidId(planId) &&
+          incoming().userId == userId;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+
+      match /relapseAnalyses/{analysisId} {
+        allow get, list: if isOwner(userId) || isClinicianOrAdmin();
+        allow create, update: if (isOwner(userId) || isClinicianOrAdmin()) &&
+          isValidId(analysisId) &&
+          incoming().userId == userId;
+        allow delete: if isOwner(userId) || isAdmin();
+      }
+    }
+
+    // HIPAA HARDENED: Clinical Messages scoped strictly to owner or clinician/admin
+    match /clinicalMessages/{messageId} {
+      allow get, list: if isClinicianOrAdmin() || (resource != null && ownsRecord(existing()));
+      allow create: if isValidId(messageId) && (isClinicianOrAdmin() || ownsRecord(incoming()));
+      allow update: if isValidId(messageId) && (isClinicianOrAdmin() || (resource != null && ownsRecord(existing())));
+      allow delete: if isClinicianOrAdmin();
+    }
+
+    // HIPAA HARDENED: Clinical Homework scoped strictly to owner or clinician/admin
+    match /clinicalHomework/{homeworkId} {
+      allow get, list: if isClinicianOrAdmin() || (resource != null && ownsRecord(existing()));
+      allow create: if isValidId(homeworkId) && isClinicianOrAdmin();
+      allow update: if isValidId(homeworkId) && (
+        isClinicianOrAdmin() ||
+        (
+          resource != null &&
+          ownsRecord(existing()) &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'completed', 'completedAt', 'clientReflection', 'viewedByClient', 'updatedAt'])
+        )
+      );
+      allow delete: if isClinicianOrAdmin();
+    }
+
+    // HIPAA HARDENED: Curriculum Progress scoped to owner or clinician/admin
+    match /curriculumProgress/{progressId} {
+      allow get, list: if isClinicianOrAdmin() || (resource != null && ownsRecord(existing()));
+      allow create: if isValidId(progressId) && (isClinicianOrAdmin() || ownsRecord(incoming()));
+      allow update: if isValidId(progressId) && (isClinicianOrAdmin() || (resource != null && ownsRecord(existing())));
+      allow delete: if isClinicianOrAdmin();
+    }
+
+    // HIPAA HARDENED: PUSH User Recovery Data Vault (scoped to owner or clinician/admin)
+    match /user_recovery_data/{docId} {
+      allow get, list: if isClinicianOrAdmin() || isOwner(docId) || (resource != null && ownsRecord(existing()));
+      allow create, update: if isValidId(docId) && (isClinicianOrAdmin() || isOwner(docId) || ownsRecord(incoming()));
+      allow delete: if isSuperAdmin();
+
+      match /{sub=**} {
+        allow get, list: if isClinicianOrAdmin() || isOwner(docId);
+        allow create, update: if isClinicianOrAdmin() || isOwner(docId);
+        allow delete: if isSuperAdmin();
+      }
+    }
+
+    // Community Motivational Videos (PUSH for Recovery)
+    match /videos/{videoId} {
+      allow get, list: if isSignedIn();
+      allow create: if isClinicianOrAdmin() && isValidId(videoId) && isValidVideo(incoming());
+      allow delete: if isClinicianOrAdmin();
+      allow update: if isSignedIn() && isValidId(videoId) && (
+        isClinicianOrAdmin() ||
+        (
+          incoming().id == existing().id &&
+          incoming().type == existing().type &&
+          incoming().url == existing().url &&
+          incoming().title == existing().title &&
+          incoming().thumbnail == existing().thumbnail &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ratings', 'comments'])
+        )
+      );
+    }
+
+    // Public Recovery Curriculum Catalog
+    match /curriculumModules/{moduleId} {
+      allow get, list: if true;
+      allow create, update, delete: if isSuperAdmin() && isValidId(moduleId);
+    }
+
+    // =========================================================================
+    // LAYER 4: HOPE DEALERS COMMUNITY & NONPROFIT (Zero PHI)
+    // =========================================================================
+
+    match /hope_dealers_events/{eventId} {
+      allow get, list: if true;
+      allow create, update, delete: if isHopeDealersStaff() && isValidId(eventId);
+    }
+
+    match /hope_dealers_resources/{resourceId} {
+      allow get, list: if true;
+      allow create, update, delete: if isHopeDealersStaff() && isValidId(resourceId);
+    }
+
+    match /hope_dealers_posts/{postId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(postId) && incoming().authorUid == request.auth.uid;
+      allow update, delete: if isHopeDealersStaff() || (isSignedIn() && existing().authorUid == request.auth.uid);
+    }
+
+    match /hope_dealers_volunteers/{volunteerId} {
+      allow get, list: if isHopeDealersStaff() || isOwner(volunteerId) || (resource != null && existing().uid == request.auth.uid);
+      allow create, update: if isHopeDealersStaff() || (isSignedIn() && isValidId(volunteerId) && incoming().uid == request.auth.uid);
+      allow delete: if isHopeDealersStaff();
+    }
+
+    match /hope_dealers_walks/{walkId} {
+      allow get, list: if isSignedIn();
+      allow create: if isSignedIn() && isValidId(walkId) && incoming().uid == request.auth.uid;
+      allow update, delete: if isHopeDealersStaff() || (isSignedIn() && existing().uid == request.auth.uid);
+    }
+  }
+}

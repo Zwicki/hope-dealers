@@ -1,11 +1,15 @@
+import type { HopeDealersAppRole } from './ecosystem';
+
 export type UserRole = 'superuser' | 'volunteer';
 
 export interface UserAccount {
   id: string;
+  firebaseUid?: string;
   name: string;
   email: string;
   password?: string;
   role: UserRole;
+  ecosystemRole?: HopeDealersAppRole;
   phone?: string;
   createdAt: string;
   active: boolean;

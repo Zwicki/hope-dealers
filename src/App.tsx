@@ -24,6 +24,11 @@ import { CommunityImpactMap } from './components/CommunityImpactMap';
 import { ImpactReportPublisher } from './components/ImpactReportPublisher';
 import { SuperUserPanel } from './components/SuperUserPanel';
 import { LoginModal } from './components/LoginModal';
+import {
+  signOutEcosystem,
+  subscribeToEcosystemAuth,
+  syncWalkToEcosystemFirestore,
+} from './services/firebaseEcosystem';
 
 export function App() {
   const [dbState, setDbState] = useState<AppDatabaseState>(() => loadDatabase());
@@ -85,6 +90,17 @@ export function App() {
     };
   }, []);
 
+  // Subscribe to Unified Ecosystem Firebase Auth SSO so signed-in members persist seamlessly
+  useEffect(() => {
+    const unsub = subscribeToEcosystemAuth((account) => {
+      if (account) {
+        setCurrentUser(account);
+        saveCurrentSession(account);
+      }
+    });
+    return () => unsub();
+  }, []);
+
   // Refresh from cloud when switching tabs so Map and Walk Log always show latest cloud data
   useEffect(() => {
     if (isOnline) {
@@ -113,6 +129,7 @@ export function App() {
   };
 
   const handleLogout = () => {
+    void signOutEcosystem();
     setCurrentUser(null);
     saveCurrentSession(null);
     if (activeTab === 'admin' || activeTab === 'walk') {
@@ -163,6 +180,7 @@ export function App() {
     setDbState((prev) => {
       const normalizedWalk = normalizeWalkInteractions(walk, prev.pins);
       const walkWithTs: WalkSession = { ...normalizedWalk, updatedAt: nowIso };
+      void syncWalkToEcosystemFirestore(walkWithTs);
       const updatedWalks = [
         walkWithTs,
         ...prev.walks.filter((w) => w.id !== walk.id),
@@ -218,6 +236,7 @@ export function App() {
       const allPinsForWalk = [...pinsWithTs, ...prev.pins];
       const normalizedWalk = normalizeWalkInteractions(walk, allPinsForWalk);
       const walkWithTs: WalkSession = { ...normalizedWalk, updatedAt: nowIso };
+      void syncWalkToEcosystemFirestore(walkWithTs);
       const updatedWalks = [
         walkWithTs,
         ...prev.walks.filter((w) => w.id !== walk.id),
