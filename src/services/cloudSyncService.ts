@@ -9,6 +9,7 @@ import {
   UserAccount,
   WalkSession,
 } from '../types/hopeDealers';
+import { ecosystemAuth, getEcosystemIdToken } from './firebaseEcosystem';
 
 const LEGACY_STORAGE_KEY = 'lrs_hope_dealers_db_v1';
 const STORAGE_KEY = 'lrs_hope_dealers_db_v2';
@@ -17,16 +18,13 @@ const ACTIVE_WALK_DRAFT_KEY = 'lrs_hope_dealers_active_walk_v2';
 const NETLIFY_CLOUD_ENDPOINT = '/.netlify/functions/cloud-state';
 
 export const SUPER_USER_EMAIL = 'RFannin25@gmail.com';
-export const SUPER_USER_PASSWORD = 'Zwicki0823!';
 
 const DEFAULT_USERS: UserAccount[] = [
   {
     id: 'user-superuser-rick',
     name: 'Rick Fannin',
     email: SUPER_USER_EMAIL,
-    password: SUPER_USER_PASSWORD,
     role: 'superuser',
-    phone: '(614) 200-2139',
     createdAt: '2026-01-01T08:00:00.000Z',
     active: true,
   },
@@ -100,7 +98,6 @@ const DEFAULT_CLOUD_CONFIG: CloudConfig = {
   supabaseUrl: import.meta.env.VITE_SUPABASE_URL || '',
   supabaseAnonKey: import.meta.env.VITE_SUPABASE_ANON_KEY || '',
   customWebhookUrl: '',
-  teamAccessCode: 'HOPE2026',
   lbsPerTrashBag: 15,
   lastSyncedAt: new Date().toISOString(),
 };
@@ -119,8 +116,15 @@ function getSupabase(config: CloudConfig): SupabaseClient | null {
   return supabaseClient;
 }
 
+function sanitizeUserRecord(u: UserAccount & { password?: string }): UserAccount {
+  const { password: _pw, ...clean } = u;
+  return clean;
+}
+
 function ensureSuperUser(users: UserAccount[]): UserAccount[] {
-  const cleaned = (users || []).filter((u) => !u.id.startsWith('user-vol-'));
+  const cleaned = (users || [])
+    .filter((u) => !u.id.startsWith('user-vol-'))
+    .map((u) => sanitizeUserRecord(u as UserAccount & { password?: string }));
   const hasSuper = cleaned.some(
     (u) => u.email?.toLowerCase() === SUPER_USER_EMAIL.toLowerCase()
   );
@@ -132,7 +136,6 @@ function ensureSuperUser(users: UserAccount[]): UserAccount[] {
       ? {
           ...u,
           role: 'superuser',
-          password: u.password || SUPER_USER_PASSWORD,
         }
       : u
   );
@@ -178,12 +181,18 @@ export function loadDatabase(): AppDatabaseState {
 
     if (!parsed.cloudConfig) {
       parsed.cloudConfig = DEFAULT_CLOUD_CONFIG;
-    } else if (
-      parsed.cloudConfig.customWebhookUrl ===
-      'https://liferecoverysociety.org/api/impact-sync'
-    ) {
-      // Clear legacy placeholder webhook URL
-      parsed.cloudConfig.customWebhookUrl = '';
+    } else {
+      const legacyConfig = parsed.cloudConfig as CloudConfig & {
+        teamAccessCode?: string;
+      };
+      delete legacyConfig.teamAccessCode;
+      if (
+        parsed.cloudConfig.customWebhookUrl ===
+        'https://liferecoverysociety.org/api/impact-sync'
+      ) {
+        // Clear legacy placeholder webhook URL
+        parsed.cloudConfig.customWebhookUrl = '';
+      }
     }
     if (JSON.stringify(parsed.pins) !== beforePinsJson) {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(parsed));
@@ -245,7 +254,6 @@ interface NetlifyCloudResponse {
     deletedWalkIds?: string[];
     deletedPinIds?: string[];
     deletedUserIds?: string[];
-    teamAccessCode?: string;
     lbsPerTrashBag?: number;
     updatedAt?: string;
   } | null;
@@ -270,7 +278,9 @@ function applyRemoteRecordToLocal(
 
   const mergedPins = unstackAndResolvePins(mergedWalks, rawPins);
 
-  const mergedUsers = ensureSuperUser((record.users || []) as UserAccount[]);
+  const mergedUsers = Array.isArray(record.users)
+    ? ensureSuperUser(record.users as UserAccount[])
+    : ensureSuperUser(current.users);
 
   const nextState: AppDatabaseState = {
     ...current,
@@ -282,8 +292,6 @@ function applyRemoteRecordToLocal(
     deletedUserIds: record.deletedUserIds || current.deletedUserIds || [],
     cloudConfig: {
       ...current.cloudConfig,
-      teamAccessCode:
-        record.teamAccessCode || current.cloudConfig.teamAccessCode || 'HOPE2026',
       lbsPerTrashBag:
         record.lbsPerTrashBag ?? current.cloudConfig.lbsPerTrashBag ?? 15,
       lastSyncedAt: record.updatedAt || nowIso,
@@ -309,36 +317,50 @@ export async function syncToRemoteCloud(
   let syncedWithCloud = false;
   let mergedState: AppDatabaseState | undefined;
 
+  const idToken = await getEcosystemIdToken();
+  const fbUser = ecosystemAuth.currentUser;
+  const isSuperSession =
+    Boolean(fbUser?.emailVerified) &&
+    fbUser?.email?.toLowerCase() === SUPER_USER_EMAIL.toLowerCase();
+
   // 1. Primary Built-in Netlify Cloud Database (Netlify Blobs via /.netlify/functions/cloud-state)
-  try {
-    const res = await fetch(NETLIFY_CLOUD_ENDPOINT, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'Cache-Control': 'no-cache',
-      },
-      body: JSON.stringify({
+  // Requires a verified Firebase Auth ID token; skip POST when unauthenticated.
+  if (idToken) {
+    try {
+      const payload: Record<string, unknown> = {
         mode: options?.mode || 'merge',
-        users: state.users,
         walks: state.walks,
         pins: state.pins,
         deletedWalkIds: state.deletedWalkIds || [],
         deletedPinIds: state.deletedPinIds || [],
-        deletedUserIds: state.deletedUserIds || [],
-        teamAccessCode: cloudConfig.teamAccessCode,
-        lbsPerTrashBag: cloudConfig.lbsPerTrashBag,
-      }),
-    });
+      };
 
-    if (res.ok) {
-      const data = (await res.json()) as NetlifyCloudResponse;
-      if (data.ok && data.record) {
-        syncedWithCloud = true;
-        mergedState = applyRemoteRecordToLocal(state, data.record);
+      if (isSuperSession) {
+        payload.users = (state.users || []).map((u) => sanitizeUserRecord(u));
+        payload.deletedUserIds = state.deletedUserIds || [];
+        payload.lbsPerTrashBag = cloudConfig.lbsPerTrashBag;
       }
+
+      const res = await fetch(NETLIFY_CLOUD_ENDPOINT, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-cache',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify(payload),
+      });
+
+      if (res.ok) {
+        const data = (await res.json()) as NetlifyCloudResponse;
+        if (data.ok && data.record) {
+          syncedWithCloud = true;
+          mergedState = applyRemoteRecordToLocal(state, data.record);
+        }
+      }
+    } catch {
+      // Fallback if running in local Vite dev server without Netlify Functions
     }
-  } catch {
-    // Fallback if running in local Vite dev server without Netlify Functions
   }
 
   // 2. Optional: If Supabase URL & Key are also configured, mirror to Supabase tables
@@ -417,6 +439,7 @@ export async function pullFromRemoteCloud(): Promise<AppDatabaseState | null> {
 
   // 1. Sync & Pull from Built-in Netlify Cloud Database (/.netlify/functions/cloud-state)
   try {
+    const idToken = await getEcosystemIdToken();
     const hasLocalDataToPush =
       current.walks.length > 0 ||
       current.pins.length > 0 ||
@@ -424,17 +447,21 @@ export async function pullFromRemoteCloud(): Promise<AppDatabaseState | null> {
       (current.deletedWalkIds && current.deletedWalkIds.length > 0) ||
       (current.deletedPinIds && current.deletedPinIds.length > 0);
 
-    if (hasLocalDataToPush) {
-      // Two-way merge: pushes any walks/pins logged on this browser up to the cloud AND pulls down any walks/pins from other devices!
+    if (hasLocalDataToPush && idToken) {
+      // Authenticated two-way merge: pushes local walks/pins AND pulls down remote updates
       const syncResult = await syncToRemoteCloud(current, { mode: 'merge' });
       if (syncResult.mergedState) {
         return syncResult.mergedState;
       }
     } else {
-      // This device has an empty local database (e.g. a phone opening the site for the first time) — pull from cloud!
+      // Unauthenticated or empty local state — read-only GET
+      const headers: Record<string, string> = { 'Cache-Control': 'no-cache' };
+      if (idToken) {
+        headers.Authorization = `Bearer ${idToken}`;
+      }
       const res = await fetch(NETLIFY_CLOUD_ENDPOINT, {
         method: 'GET',
-        headers: { 'Cache-Control': 'no-cache' },
+        headers,
       });
       if (res.ok) {
         const data = (await res.json()) as NetlifyCloudResponse;

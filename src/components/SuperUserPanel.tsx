@@ -6,23 +6,13 @@ import {
   Copy,
   Database,
   Download,
-  Eye,
-  EyeOff,
-  Key,
-  KeyRound,
-  Lock,
   Pencil,
-  Phone,
-  Plus,
   RefreshCw,
-  Shield,
   ShieldCheck,
   Trash2,
   Upload,
-  UserCheck,
   UserPlus,
   Users,
-  UserX,
   X,
 } from 'lucide-react';
 import {
@@ -90,7 +80,6 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
 }) => {
   const { cloudConfig, users } = dbState;
 
-  const [teamCode, setTeamCode] = useState(cloudConfig.teamAccessCode);
   const [lbsPerBag, setLbsPerBag] = useState(cloudConfig.lbsPerTrashBag);
   const [supabaseUrl, setSupabaseUrl] = useState(cloudConfig.supabaseUrl);
   const [supabaseAnonKey, setSupabaseAnonKey] = useState(
@@ -104,19 +93,15 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
   const [volName, setVolName] = useState('');
   const [volEmail, setVolEmail] = useState('');
   const [volPhone, setVolPhone] = useState('');
-  const [volPassword, setVolPassword] = useState('HopeDealer1!');
   const [volRole, setVolRole] = useState<'volunteer' | 'superuser'>('volunteer');
-  const [showAddPassword, setShowAddPassword] = useState(false);
 
   // Edit Volunteer Profile Modal State
   const [editingUser, setEditingUser] = useState<UserAccount | null>(null);
   const [editName, setEditName] = useState('');
   const [editEmail, setEditEmail] = useState('');
   const [editPhone, setEditPhone] = useState('');
-  const [editPassword, setEditPassword] = useState('');
   const [editRole, setEditRole] = useState<'volunteer' | 'superuser'>('volunteer');
   const [editActive, setEditActive] = useState(true);
-  const [showEditPassword, setShowEditPassword] = useState(false);
 
   // Delete User Confirmation State
   const [userToDelete, setUserToDelete] = useState<UserAccount | null>(null);
@@ -133,7 +118,6 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
     e.preventDefault();
     onUpdateCloudConfig({
       ...cloudConfig,
-      teamAccessCode: teamCode.trim().toUpperCase() || 'HOPE2026',
       lbsPerTrashBag: Math.max(1, Number(lbsPerBag) || 15),
       supabaseUrl: supabaseUrl.trim(),
       supabaseAnonKey: supabaseAnonKey.trim(),
@@ -148,9 +132,8 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
     const newUser: UserAccount = {
       id: `user-${Date.now()}`,
       name: volName.trim(),
-      email: volEmail.trim(),
+      email: volEmail.trim().toLowerCase(),
       phone: volPhone.trim() || undefined,
-      password: volPassword.trim() || 'HopeDealer1!',
       role: volRole,
       createdAt: new Date().toISOString(),
       active: true,
@@ -159,7 +142,9 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
     setVolName('');
     setVolEmail('');
     setVolPhone('');
-    showToast(`Added volunteer account for ${newUser.name} with password set.`);
+    showToast(
+      `Added ${newUser.name} to the volunteer roster. They can sign in via Google SSO or Email Sign-Up.`
+    );
   };
 
   const handleOpenEditModal = (u: UserAccount) => {
@@ -167,10 +152,8 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
     setEditName(u.name);
     setEditEmail(u.email);
     setEditPhone(u.phone || '');
-    setEditPassword(u.password || '');
     setEditRole(u.role);
     setEditActive(u.active !== false);
-    setShowEditPassword(false);
   };
 
   const handleSaveUserEdit = (e: React.FormEvent) => {
@@ -187,9 +170,8 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
     const updated: UserAccount = {
       ...editingUser,
       name: editName.trim(),
-      email: editEmail.trim(),
+      email: editEmail.trim().toLowerCase(),
       phone: editPhone.trim() || undefined,
-      password: editPassword.trim() || editingUser.password || 'HopeDealer1!',
       role: isProtectedSuper ? 'superuser' : editRole,
       active: isProtectedSuper ? true : editActive,
     };
@@ -198,9 +180,7 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
       onUpdateUser(updated);
     }
     setEditingUser(null);
-    showToast(
-      `Updated profile & password for ${updated.name} & synced to cloud!`
-    );
+    showToast(`Updated profile for ${updated.name} & synced to cloud!`);
   };
 
   const handleConfirmDeleteUser = () => {
@@ -263,7 +243,7 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
               Super User & Cloud Control Center
             </h1>
             <p className="text-xs text-slate-300">
-              Logged in as Super User ({SUPER_USER_EMAIL}) • Manage Volunteers, Team Code & Cloud Sync
+              Logged in as Super User ({SUPER_USER_EMAIL}) • Manage Volunteers, Outreach Defaults &amp; Cloud Sync
             </p>
           </div>
         </div>
@@ -318,36 +298,24 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
         onViewMap={onViewMap}
       />
 
-      {/* 1. Team Access Code & Outreach Defaults */}
+      {/* 1. Outreach Defaults */}
       <form
         onSubmit={handleSaveSettings}
         className="p-5 rounded-2xl bg-slateDark-900 border border-slate-800 space-y-5"
       >
         <div className="flex items-center gap-2">
-          <KeyRound className="w-5 h-5 text-phoenix-400" />
+          <ShieldCheck className="w-5 h-5 text-phoenix-400" />
           <div>
             <h2 className="text-base font-extrabold text-white">
-              1. Volunteer Team Access Code & Trash Weight Settings
+              1. Outreach Defaults &amp; Trash Weight Settings
             </h2>
             <p className="text-xs text-slate-400">
-              Share the Team Access Code with walk-up volunteers so they can sign in with just their name
+              Volunteers sign in using Google SSO or Email &amp; Password via Unified Ecosystem Auth
             </p>
           </div>
         </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label className="block text-xs font-bold text-slate-300 mb-1.5">
-              Shared Volunteer Team Access Code
-            </label>
-            <input
-              type="text"
-              value={teamCode}
-              onChange={(e) => setTeamCode(e.target.value)}
-              className="w-full px-3.5 py-2.5 rounded-xl bg-slateDark-950 border border-slate-700 text-sm font-black uppercase tracking-wider text-phoenix-300 focus:outline-none focus:border-phoenix-500"
-            />
-          </div>
-
           <div>
             <label className="block text-xs font-bold text-slate-300 mb-1.5">
               Estimated Pounds per Trash Bag Collected
@@ -470,7 +438,7 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
                 3. Hope Dealers Volunteer Roster ({users.length})
               </h2>
               <p className="text-xs text-slate-400">
-                Manage volunteer profiles, reset passwords, change roles, or delete inactive profiles
+                Manage volunteer roster profiles, roles, or remove inactive profiles (authentication via Unified Firebase Auth)
               </p>
             </div>
           </div>
@@ -483,10 +451,10 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
         >
           <div className="text-xs font-bold uppercase tracking-wider text-phoenix-300 flex items-center gap-1.5">
             <UserPlus className="w-4 h-4" />
-            <span>Create New Volunteer Account</span>
+            <span>Add Volunteer to Roster</span>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             <input
               type="text"
               required
@@ -510,29 +478,6 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
               placeholder="Phone (Optional)"
               className="px-3 py-2 rounded-lg bg-slateDark-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-phoenix-500"
             />
-
-            <div className="relative">
-              <input
-                type={showAddPassword ? 'text' : 'password'}
-                required
-                value={volPassword}
-                onChange={(e) => setVolPassword(e.target.value)}
-                placeholder="Password"
-                className="w-full pl-3 pr-8 py-2 rounded-lg bg-slateDark-900 border border-slate-700 text-xs text-white placeholder-slate-500 focus:outline-none focus:border-phoenix-500 font-mono"
-              />
-              <button
-                type="button"
-                onClick={() => setShowAddPassword((v) => !v)}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                tabIndex={-1}
-              >
-                {showAddPassword ? (
-                  <EyeOff className="w-3.5 h-3.5" />
-                ) : (
-                  <Eye className="w-3.5 h-3.5" />
-                )}
-              </button>
-            </div>
 
             <div className="flex gap-2">
               <select
@@ -604,9 +549,8 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
                   <div className="flex flex-wrap items-center gap-3 text-xs text-slate-400">
                     <span>📧 {u.email}</span>
                     {u.phone && <span>📞 {u.phone}</span>}
-                    <span className="text-slate-500 font-mono">
-                      🔑 Password:{' '}
-                      {u.password ? '••••••••' : '(Not configured)'}
+                    <span className="text-slate-500">
+                      🔐 Unified Firebase Auth SSO
                     </span>
                   </div>
                 </div>
@@ -618,7 +562,7 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
                     className="px-3 py-1.5 rounded-lg bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 font-bold text-xs inline-flex items-center gap-1.5 transition active:scale-95"
                   >
                     <Pencil className="w-3.5 h-3.5" />
-                    <span>Edit Profile & Password</span>
+                    <span>Edit Profile</span>
                   </button>
 
                   {!isProtectedSuper && (
@@ -693,7 +637,7 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
         </div>
       </section>
 
-      {/* MODAL: EDIT VOLUNTEER PROFILE & PASSWORD */}
+      {/* MODAL: EDIT VOLUNTEER PROFILE */}
       {editingUser && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm">
           <div className="w-full max-w-lg bg-slateDark-900 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden">
@@ -707,7 +651,7 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
                     Edit Volunteer Profile: {editingUser.name}
                   </h3>
                   <p className="text-[11px] text-slate-400">
-                    Update account details, role, status, or set a new password
+                    Update account details, role, or status
                   </p>
                 </div>
               </div>
@@ -763,43 +707,9 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
                 </div>
               </div>
 
-              {/* Password Management */}
-              <div className="p-3.5 rounded-xl bg-slateDark-950 border border-slate-800 space-y-2">
-                <div className="flex items-center justify-between">
-                  <label className="text-xs font-bold uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                    <Key className="w-3.5 h-3.5 text-amber-400" />
-                    <span>Set New Password</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => setEditPassword('HopeDealer2026!')}
-                    className="text-[11px] font-semibold text-phoenix-400 hover:text-phoenix-300 underline"
-                  >
-                    Reset to HopeDealer2026!
-                  </button>
-                </div>
-
-                <div className="relative">
-                  <input
-                    type={showEditPassword ? 'text' : 'password'}
-                    value={editPassword}
-                    onChange={(e) => setEditPassword(e.target.value)}
-                    placeholder="Enter new password (or leave current)"
-                    className="w-full pl-3.5 pr-10 py-2.5 rounded-xl bg-slateDark-900 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-phoenix-500 font-mono"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowEditPassword((v) => !v)}
-                    className="absolute right-3 top-1/2 -translate-y-1/2 text-slate-400 hover:text-white"
-                    tabIndex={-1}
-                  >
-                    {showEditPassword ? (
-                      <EyeOff className="w-4 h-4" />
-                    ) : (
-                      <Eye className="w-4 h-4" />
-                    )}
-                  </button>
-                </div>
+              {/* Authentication Note */}
+              <div className="p-3 rounded-xl bg-slateDark-950 border border-slate-800 text-[11px] text-slate-400">
+                Sign-in credentials and password resets are managed securely through Unified Firebase Auth (Google SSO or Email Sign-In).
               </div>
 
               {/* Role & Status */}
@@ -855,7 +765,7 @@ export const SuperUserPanel: React.FC<SuperUserPanelProps> = ({
                   type="submit"
                   className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 hover:from-emerald-600 hover:to-teal-700 text-slateDark-950 font-black text-xs shadow-lg shadow-emerald-600/30 transition active:scale-95"
                 >
-                  Save Profile & Password
+                  Save Profile
                 </button>
               </div>
             </form>

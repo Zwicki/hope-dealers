@@ -8,6 +8,7 @@ service cloud.firestore {
     //   1. Progress Path (Clinical EHR — Invite-Only, Strict HIPAA PHI)
     //   2. PUSH for Recovery (Client Recovery Bridge)
     //   3. Hope Dealers (Community & Nonprofit — Zero PHI)
+    //   4. Life Recovery Society (Board Governance — Zero PHI)
     //
     // Project:  gen-lang-client-0262683249
     // Database: ai-studio-pushforrecovery-266b51cc-47ce-45d9-8a5c-8c9f3d08c846
@@ -23,6 +24,10 @@ service cloud.firestore {
       return request.auth != null;
     }
 
+    function isEmailVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
     function userEmailLower() {
       return isSignedIn() && request.auth.token.email != null
         ? request.auth.token.email.lower()
@@ -34,7 +39,7 @@ service cloud.firestore {
     }
 
     function isSuperAdmin() {
-      return isSignedIn() && userEmailLower() == 'rfannin25@gmail.com';
+      return isSignedIn() && userEmailLower() == 'rfannin25@gmail.com' && request.auth.token.email_verified == true;
     }
 
     function isAdmin() {
@@ -64,11 +69,12 @@ service cloud.firestore {
 
     // --- Layer 2 (Progress Path Clinical EHR) Helpers ---
     function hasProgressPathAccount() {
-      return isSignedIn() && (
+      return isEmailVerified() && (
         isSuperAdmin() ||
         (
           exists(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())) &&
-          get(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())).data.status == 'active'
+          get(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())).data.status == 'active' &&
+          get(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())).data.role in ['super_admin', 'admin', 'supervisor', 'clinician']
         ) ||
         (
           userDocExists() &&
@@ -81,7 +87,7 @@ service cloud.firestore {
     }
 
     function isProgressPathSupervisorOrAdmin() {
-      return isSignedIn() && (
+      return isEmailVerified() && (
         isSuperAdmin() ||
         (
           exists(/databases/$(database)/documents/progressPathUsers/$(userEmailLower())) &&
@@ -99,10 +105,10 @@ service cloud.firestore {
     }
 
     function isClinicianOrAdmin() {
-      return isSignedIn() && (
+      return isEmailVerified() && (
         isAdmin() ||
         isSuperAdmin() ||
-        hasProgressPathAccount() ||
+        isProgressPathSupervisorOrAdmin() ||
         (
           userDocExists() &&
           (
@@ -110,7 +116,13 @@ service cloud.firestore {
             (
               'appRoles' in userDocData() &&
               userDocData().appRoles is map &&
-              userDocData().appRoles.pushForRecovery in ['counselor', 'admin']
+              (
+                userDocData().appRoles.pushForRecovery in ['counselor', 'admin'] ||
+                (
+                  userDocData().appRoles.progressPath in ['super_admin', 'admin', 'supervisor', 'clinician'] &&
+                  userDocData().status == 'active'
+                )
+              )
             )
           )
         )
@@ -130,6 +142,28 @@ service cloud.firestore {
       );
     }
 
+    // --- Layer 4 (Life Recovery Society Board Governance) Helpers ---
+    // Authority = org-scoped membership doc lrs_board_members/{orgId}_{uid}.
+    function isLrsBoardMember(orgId) {
+      return isSignedIn() &&
+        orgId is string &&
+        exists(/databases/$(database)/documents/lrs_board_members/$(orgId + '_' + request.auth.uid)) &&
+        get(/databases/$(database)/documents/lrs_board_members/$(orgId + '_' + request.auth.uid)).data.status == 'active';
+    }
+
+    function lrsBoardRoleIn(orgId, roles) {
+      return isLrsBoardMember(orgId) &&
+        get(/databases/$(database)/documents/lrs_board_members/$(orgId + '_' + request.auth.uid)).data.role in roles;
+    }
+
+    function isLrsBoardOfficer(orgId) {
+      return isSuperAdmin() || lrsBoardRoleIn(orgId, ['admin', 'board_chair', 'secretary']);
+    }
+
+    function isLrsBoardReader(orgId) {
+      return isSuperAdmin() || isLrsBoardMember(orgId);
+    }
+
     // --- Entity Validation Helpers ---
     function isValidUserProfile(data) {
       return data.email is string && data.email.size() <= 256 &&
@@ -140,26 +174,43 @@ service cloud.firestore {
         );
     }
 
+    function isSelfNonEscalatingAppRoles(appRoles) {
+      return appRoles is map &&
+        (!('progressPath' in appRoles) || appRoles.progressPath == 'none') &&
+        (!('pushForRecovery' in appRoles) || appRoles.pushForRecovery in ['client', 'recovery_user', 'resident', 'none']) &&
+        (!('hopeDealers' in appRoles) || appRoles.hopeDealers in ['member', 'none']) &&
+        (!('lifeRecoverySociety' in appRoles) || appRoles.lifeRecoverySociety == 'none');
+    }
+
+    function isSelfNonEscalatingRolesList(data) {
+      return !('roles' in data) || (
+        data.roles is list &&
+        data.roles.hasOnly(['client', 'recovery_user', 'resident', 'recovery_resident', 'none'])
+      );
+    }
+
     function isSelfNonEscalatingUserCreate(data) {
       return data.role == 'user' &&
-        (
-          !('appRoles' in data) ||
-          (
-            data.appRoles is map &&
-            (!('progressPath' in data.appRoles) || data.appRoles.progressPath == 'none') &&
-            (!('pushForRecovery' in data.appRoles) || data.appRoles.pushForRecovery in ['client', 'none']) &&
-            (!('hopeDealers' in data.appRoles) || data.appRoles.hopeDealers in ['member', 'none'])
-          )
-        );
+        isSelfNonEscalatingRolesList(data) &&
+        (!('appRoles' in data) || isSelfNonEscalatingAppRoles(data.appRoles));
     }
 
     function isSelfNonEscalatingUserUpdate(inc, ext) {
       return inc.role == ext.role &&
         inc.email == ext.email &&
         (
+          (!('roles' in inc) && !('roles' in ext)) ||
+          ('roles' in ext && 'roles' in inc && inc.roles == ext.roles) ||
+          (!('roles' in ext) && isSelfNonEscalatingRolesList(inc))
+        ) &&
+        (
           !('appRoles' in inc) ||
           ('appRoles' in ext && inc.appRoles == ext.appRoles) ||
-          (!('appRoles' in ext) && isSelfNonEscalatingUserCreate(inc))
+          (
+            inc.role == 'user' &&
+            isSelfNonEscalatingAppRoles(inc.appRoles) &&
+            (!('appRoles' in ext) || isSelfNonEscalatingAppRoles(ext.appRoles))
+          )
         );
     }
 
@@ -193,7 +244,7 @@ service cloud.firestore {
 
     function isValidVideo(data) {
       return data.id is string && isValidId(data.id) &&
-        data.type in ['youtube', 'uploaded'] &&
+        data.type in ['youtube', 'tiktok', 'uploaded'] &&
         data.url is string && data.url.size() <= 500000 &&
         data.title is string && data.title.size() <= 200;
     }
@@ -243,6 +294,20 @@ service cloud.firestore {
     }
 
     match /clinicianProfiles/{profileId} {
+      allow read, write: if hasProgressPathAccount();
+    }
+
+    // 5-Stage RVI 2.0 Longitudinal Snapshots & Outcome/Outreach Events (Clinician-Only PHI)
+    match /rviSnapshots/{snapshotId} {
+      allow read, write: if hasProgressPathAccount();
+    }
+
+    match /outcomeEvents/{eventId} {
+      allow read, write: if hasProgressPathAccount();
+    }
+
+    // 42 CFR Part 2-Isolated Drug Court / PO Compliance Summaries (Zero Clinical Notes/Transcripts)
+    match /drugCourtComplianceSummaries/{summaryId} {
       allow read, write: if hasProgressPathAccount();
     }
 
@@ -336,7 +401,7 @@ service cloud.firestore {
     match /clinicalMessages/{messageId} {
       allow get, list: if isClinicianOrAdmin() || (resource != null && ownsRecord(existing()));
       allow create: if isValidId(messageId) && (isClinicianOrAdmin() || ownsRecord(incoming()));
-      allow update: if isValidId(messageId) && (isClinicianOrAdmin() || (resource != null && ownsRecord(existing())));
+      allow update: if isValidId(messageId) && (isClinicianOrAdmin() || (resource != null && ownsRecord(existing()) && ownsRecord(incoming())));
       allow delete: if isClinicianOrAdmin();
     }
 
@@ -359,14 +424,15 @@ service cloud.firestore {
     match /curriculumProgress/{progressId} {
       allow get, list: if isClinicianOrAdmin() || (resource != null && ownsRecord(existing()));
       allow create: if isValidId(progressId) && (isClinicianOrAdmin() || ownsRecord(incoming()));
-      allow update: if isValidId(progressId) && (isClinicianOrAdmin() || (resource != null && ownsRecord(existing())));
+      allow update: if isValidId(progressId) && (isClinicianOrAdmin() || (resource != null && ownsRecord(existing()) && ownsRecord(incoming())));
       allow delete: if isClinicianOrAdmin();
     }
 
     // HIPAA HARDENED: PUSH User Recovery Data Vault (scoped to owner or clinician/admin)
     match /user_recovery_data/{docId} {
       allow get, list: if isClinicianOrAdmin() || isOwner(docId) || (resource != null && ownsRecord(existing()));
-      allow create, update: if isValidId(docId) && (isClinicianOrAdmin() || isOwner(docId) || ownsRecord(incoming()));
+      allow create: if isValidId(docId) && (isClinicianOrAdmin() || (isOwner(docId) && ownsRecord(incoming())));
+      allow update: if isValidId(docId) && (isClinicianOrAdmin() || isOwner(docId) || (resource != null && ownsRecord(existing()) && ownsRecord(incoming())));
       allow delete: if isSuperAdmin();
 
       match /{sub=**} {
@@ -422,7 +488,7 @@ service cloud.firestore {
 
     match /hope_dealers_volunteers/{volunteerId} {
       allow get, list: if isHopeDealersStaff() || isOwner(volunteerId) || (resource != null && existing().uid == request.auth.uid);
-      allow create, update: if isHopeDealersStaff() || (isSignedIn() && isValidId(volunteerId) && incoming().uid == request.auth.uid);
+      allow create, update: if isHopeDealersStaff() || (isOwner(volunteerId) && isValidId(volunteerId) && incoming().uid == request.auth.uid);
       allow delete: if isHopeDealersStaff();
     }
 
@@ -430,6 +496,144 @@ service cloud.firestore {
       allow get, list: if isSignedIn();
       allow create: if isSignedIn() && isValidId(walkId) && incoming().uid == request.auth.uid;
       allow update, delete: if isHopeDealersStaff() || (isSignedIn() && existing().uid == request.auth.uid);
+    }
+
+    // =========================================================================
+    // LAYER 4: LIFE RECOVERY SOCIETY — BOARD GOVERNANCE SUITE (Zero PHI)
+    // ALL writes go through Netlify functions (Firebase Admin SDK bypasses rules).
+    // Browsers are read-only, except marking their own notifications read.
+    // Every client query MUST filter on organizationId.
+    // =========================================================================
+
+    match /lrs_board_organizations/{orgId} {
+      allow get: if isLrsBoardReader(orgId);
+      allow list: if false;
+      allow write: if false;
+    }
+
+    match /lrs_board_members/{memberId} {
+      allow get: if isSignedIn() && resource != null && (
+        resource.data.uid == request.auth.uid ||
+        isLrsBoardReader(resource.data.organizationId)
+      );
+      allow list: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+
+    // Server-only collections (no client access at all)
+    match /lrs_board_invites/{inviteId} { allow read, write: if false; }
+    match /lrs_board_sensitive_terms/{orgId} { allow read, write: if false; }
+    match /lrs_board_audit_heads/{orgId} { allow read, write: if false; }
+    match /lrs_board_counters/{orgId} { allow read, write: if false; }
+    match /lrs_board_transcription_jobs/{jobId} { allow read, write: if false; }
+
+    // Member-readable governance records
+    match /lrs_board_documents/{documentId} {
+      allow read: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+    match /lrs_board_document_versions/{versionId} {
+      allow read: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+    match /lrs_board_document_suggestions/{suggestionId} {
+      allow read: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+    match /lrs_board_signoffs/{signoffId} {
+      allow read: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+    match /lrs_board_conflict_disclosures/{disclosureId} {
+      allow read: if isSignedIn() && (
+        isLrsBoardOfficer(resource.data.organizationId) ||
+        (isLrsBoardMember(resource.data.organizationId) && resource.data.uid == request.auth.uid)
+      );
+      allow write: if false;
+    }
+    match /lrs_board_meetings/{meetingId} {
+      allow read: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+    match /lrs_board_agenda_items/{agendaItemId} {
+      allow read: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+    match /lrs_board_recordings/{recordingId} {
+      allow read: if isSignedIn() && isLrsBoardOfficer(resource.data.organizationId);
+      allow write: if false;
+    }
+    // Redacted transcript: officers always; members only after redaction approval
+    match /lrs_board_transcripts/{meetingId} {
+      allow read: if isSignedIn() && (
+        isLrsBoardOfficer(resource.data.organizationId) ||
+        (isLrsBoardMember(resource.data.organizationId) && resource.data.status == 'redaction_approved')
+      );
+      allow write: if false;
+    }
+    match /lrs_board_transcript_parts/{partId} {
+      allow read: if isSignedIn() && resource.data.kind == 'redacted' && (
+        isLrsBoardOfficer(resource.data.organizationId) ||
+        (isLrsBoardMember(resource.data.organizationId) && resource.data.transcriptStatus == 'redaction_approved')
+      );
+      allow write: if false;
+    }
+    // Minutes: officers see AI drafts; members see from distribution onward
+    match /lrs_board_minutes/{minutesId} {
+      allow read: if isSignedIn() && (
+        isLrsBoardOfficer(resource.data.organizationId) ||
+        (isLrsBoardMember(resource.data.organizationId) &&
+          resource.data.status in ['distributed', 'pending_approval', 'approved', 'superseded'])
+      );
+      allow write: if false;
+    }
+    match /lrs_board_minutes_comments/{commentId} {
+      allow read: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+    match /lrs_board_motions/{motionId} {
+      allow read: if isSignedIn() && isLrsBoardReader(resource.data.organizationId);
+      allow write: if false;
+    }
+    // Votes: own vote always; everyone's after the motion closes; officers always
+    match /lrs_board_votes/{voteId} {
+      allow read: if isSignedIn() && (
+        isLrsBoardOfficer(resource.data.organizationId) ||
+        (isLrsBoardMember(resource.data.organizationId) &&
+          (resource.data.uid == request.auth.uid || resource.data.motionClosed == true))
+      );
+      allow write: if false;
+    }
+    match /lrs_board_audit_log/{entryId} {
+      allow read: if isSignedIn() && isLrsBoardOfficer(resource.data.organizationId);
+      allow write: if false;
+    }
+    match /lrs_board_notifications/{notificationId} {
+      allow read: if isSignedIn() && resource.data.recipientUid == request.auth.uid;
+      allow update: if isSignedIn() &&
+        resource.data.recipientUid == request.auth.uid &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readAt']) &&
+        request.resource.data.readAt == request.time;
+      allow create, delete: if false;
+    }
+
+    // Public transparency items (only published docs are readable by anyone)
+    match /lrs_board_public_items/{publicItemId} {
+      allow get, list: if resource.data.isPublished == true;
+      allow write: if false;
+    }
+
+    // Public Ecosystem Showcase Manifest (Zero PHI — public read, verified super-admin write)
+    match /ecosystem_manifest/{docId} {
+      allow get, list: if true;
+      allow create, update, delete: if isAdmin() && isValidId(docId);
+    }
+
+    // Owner-Only Consolidated Ecosystem Punchlist (rfannin25@gmail.com + email_verified == true ONLY)
+    match /ecosystem_punchlist/{itemId} {
+      allow get, list, create, update, delete: if isAdmin() && (
+        request.method == 'list' || isValidId(itemId)
+      );
     }
   }
 }

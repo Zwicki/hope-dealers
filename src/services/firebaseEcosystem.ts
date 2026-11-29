@@ -5,6 +5,7 @@ import {
   signInWithPopup,
   signInWithEmailAndPassword,
   createUserWithEmailAndPassword,
+  updateProfile,
   signOut,
   onAuthStateChanged,
   type User as FirebaseUser,
@@ -196,14 +197,32 @@ export async function signInWithEmailEcosystem(
 
 export async function registerWithEmailEcosystem(
   email: string,
-  password: string
+  password: string,
+  displayName?: string
 ): Promise<UserAccount> {
   const result = await createUserWithEmailAndPassword(
     ecosystemAuth,
     email.trim().toLowerCase(),
     password
   );
+  if (displayName && displayName.trim()) {
+    await updateProfile(result.user, { displayName: displayName.trim() }).catch(
+      () => {}
+    );
+  }
   return resolveEcosystemUserAccount(result.user);
+}
+
+export async function getEcosystemIdToken(
+  forceRefresh = false
+): Promise<string | null> {
+  const user = ecosystemAuth.currentUser;
+  if (!user) return null;
+  try {
+    return await user.getIdToken(forceRefresh);
+  } catch {
+    return null;
+  }
 }
 
 export async function signOutEcosystem(): Promise<void> {

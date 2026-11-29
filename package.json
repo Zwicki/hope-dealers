@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "tsc --noEmit && tsc --noEmit -p tsconfig.node.json && node --test tests/hope-dealers.test.mjs"
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.9",

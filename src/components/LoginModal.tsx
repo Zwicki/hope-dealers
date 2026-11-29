@@ -1,16 +1,15 @@
 import React, { useState } from 'react';
 import {
-  Flame,
-  KeyRound,
   Lock,
   Mail,
   ShieldCheck,
   UserCheck,
-  Users,
+  UserPlus,
   X,
 } from 'lucide-react';
 import { UserAccount } from '../types/hopeDealers';
 import {
+  registerWithEmailEcosystem,
   signInWithEmailEcosystem,
   signInWithGoogleEcosystem,
 } from '../services/firebaseEcosystem';
@@ -18,23 +17,18 @@ import {
 interface LoginModalProps {
   isOpen: boolean;
   onClose: () => void;
-  users: UserAccount[];
-  teamAccessCode: string;
   onLoginSuccess: (user: UserAccount) => void;
 }
 
 export const LoginModal: React.FC<LoginModalProps> = ({
   isOpen,
   onClose,
-  users,
-  teamAccessCode,
   onLoginSuccess,
 }) => {
-  const [mode, setMode] = useState<'account' | 'quick_code'>('account');
+  const [mode, setMode] = useState<'signin' | 'signup'>('signin');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [volunteerName, setVolunteerName] = useState('');
-  const [enteredTeamCode, setEnteredTeamCode] = useState('');
   const [error, setError] = useState('');
   const [isSigningIn, setIsSigningIn] = useState(false);
 
@@ -50,78 +44,52 @@ export const LoginModal: React.FC<LoginModalProps> = ({
     } catch (err: any) {
       setError(
         err?.message ||
-          'Google Sign-In was cancelled or blocked. You can also sign in with Email & Password or Quick Team PIN.'
+          'Google Sign-In was cancelled or blocked. Please try again or use Email & Password.'
       );
     } finally {
       setIsSigningIn(false);
     }
   };
 
-  const handleAccountLogin = async (e: React.FormEvent) => {
+  const handleAccountSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
     setIsSigningIn(true);
 
     const trimmedEmail = email.trim().toLowerCase();
 
-    // 1. Try Unified Firebase Auth SSO first (shared across Progress Path, PUSH, and Hope Dealers)
     try {
-      const fbAccount = await signInWithEmailEcosystem(trimmedEmail, password);
-      onLoginSuccess(fbAccount);
-      onClose();
+      if (mode === 'signup') {
+        if (!volunteerName.trim()) {
+          setError('Please enter your full name to register.');
+          setIsSigningIn(false);
+          return;
+        }
+        if (password.length < 6) {
+          setError('Password must be at least 6 characters.');
+          setIsSigningIn(false);
+          return;
+        }
+        const newAccount = await registerWithEmailEcosystem(
+          trimmedEmail,
+          password,
+          volunteerName.trim()
+        );
+        onLoginSuccess(newAccount);
+        onClose();
+      } else {
+        const fbAccount = await signInWithEmailEcosystem(trimmedEmail, password);
+        onLoginSuccess(fbAccount);
+        onClose();
+      }
+    } catch (err: any) {
+      setError(
+        err?.message ||
+          'Authentication failed. Please check your credentials or use Google SSO.'
+      );
+    } finally {
       setIsSigningIn(false);
-      return;
-    } catch {
-      // Fall through to existing local Hope Dealers accounts for legacy volunteers
     }
-
-    // 2. Fallback to existing Hope Dealers portal accounts
-    const matched = users.find(
-      (u) =>
-        u.active &&
-        u.email.toLowerCase() === trimmedEmail &&
-        u.password === password
-    );
-
-    setIsSigningIn(false);
-
-    if (!matched) {
-      setError('Invalid email or password. Please check your credentials or use Google SSO.');
-      return;
-    }
-
-    onLoginSuccess(matched);
-    onClose();
-  };
-
-  const handleQuickCodeLogin = (e: React.FormEvent) => {
-    e.preventDefault();
-    setError('');
-
-    if (!volunteerName.trim()) {
-      setError('Please enter your name so we can credit your walk.');
-      return;
-    }
-
-    if (
-      enteredTeamCode.trim().toUpperCase() !==
-      teamAccessCode.trim().toUpperCase()
-    ) {
-      setError('Invalid Team Access Code. Ask your team leader for today’s code.');
-      return;
-    }
-
-    const tempVolunteer: UserAccount = {
-      id: `vol-${Date.now()}`,
-      name: volunteerName.trim(),
-      email: `${volunteerName.trim().toLowerCase().replace(/\s+/g, '.')}@volunteer.lrs`,
-      role: 'volunteer',
-      createdAt: new Date().toISOString(),
-      active: true,
-    };
-
-    onLoginSuccess(tempVolunteer);
-    onClose();
   };
 
   return (
@@ -154,124 +122,70 @@ export const LoginModal: React.FC<LoginModalProps> = ({
             <button
               type="button"
               onClick={() => {
-                setMode('account');
+                setMode('signin');
                 setError('');
               }}
               className={`flex items-center justify-center gap-1.5 py-2.5 rounded-lg text-xs font-bold transition ${
-                mode === 'account'
+                mode === 'signin'
                   ? 'bg-phoenix-600 text-white shadow'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
               <ShieldCheck className="w-4 h-4" />
-              <span>Email & Password</span>
+              <span>Sign In</span>
             </button>
 
             <button
               type="button"
               onClick={() => {
-                setMode('quick_code');
+                setMode('signup');
                 setError('');
               }}
               className={`flex items-center justify-center gap-1.5 py-2.5 rounded-lg text-xs font-bold transition ${
-                mode === 'quick_code'
+                mode === 'signup'
                   ? 'bg-phoenix-600 text-white shadow'
                   : 'text-slate-400 hover:text-white'
               }`}
             >
-              <Users className="w-4 h-4" />
-              <span>Quick Team PIN</span>
+              <UserPlus className="w-4 h-4" />
+              <span>Volunteer Sign Up</span>
             </button>
           </div>
         </div>
 
         {/* Forms */}
-        <div className="p-5">
+        <div className="p-5 space-y-4">
           {error && (
-            <div className="mb-4 p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs font-semibold text-rose-300">
+            <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/40 text-xs font-semibold text-rose-300">
               {error}
             </div>
           )}
 
-          {mode === 'account' ? (
-            <div className="space-y-4">
-              <button
-                type="button"
-                disabled={isSigningIn}
-                onClick={handleGoogleEcosystemLogin}
-                className="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-extrabold text-sm shadow flex items-center justify-center gap-2 transition"
-              >
-                <ShieldCheck className="w-4 h-4 text-emerald-600" />
-                <span>
-                  {isSigningIn
-                    ? 'Signing in...'
-                    : 'Continue with Google (Unified SSO)'}
-                </span>
-              </button>
+          <button
+            type="button"
+            disabled={isSigningIn}
+            onClick={handleGoogleEcosystemLogin}
+            className="w-full py-3 px-4 rounded-xl bg-white hover:bg-slate-100 disabled:opacity-50 text-slate-900 font-extrabold text-sm shadow flex items-center justify-center gap-2 transition"
+          >
+            <ShieldCheck className="w-4 h-4 text-emerald-600" />
+            <span>
+              {isSigningIn
+                ? 'Signing in...'
+                : 'Continue with Google (Unified SSO)'}
+            </span>
+          </button>
 
-              <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                <div className="flex-1 h-px bg-slate-800" />
-                <span>or email &amp; password</span>
-                <div className="flex-1 h-px bg-slate-800" />
-              </div>
+          <div className="flex items-center gap-2 text-[11px] text-slate-500">
+            <div className="flex-1 h-px bg-slate-800" />
+            <span>or email &amp; password</span>
+            <div className="flex-1 h-px bg-slate-800" />
+          </div>
 
-              <form onSubmit={handleAccountLogin} className="space-y-4">
+          <form onSubmit={handleAccountSubmit} className="space-y-4">
+            {mode === 'signup' && (
               <div>
                 <label className="block text-xs font-bold text-slate-300 mb-1.5">
-                  Email Address
-                </label>
-                <div className="relative">
-                  <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="email"
-                    required
-                    value={email}
-                    onChange={(e) => setEmail(e.target.value)}
-                    placeholder="Enter your email address"
-                    className="w-full pl-10 pr-4 py-3 rounded-xl bg-slateDark-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-phoenix-500"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1.5">
-                  Password
-                </label>
-                <div className="relative">
-                  <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="password"
-                    required
-                    value={password}
-                    onChange={(e) => setPassword(e.target.value)}
-                    placeholder="••••••••••"
-                    className="w-full pl-10 pr-4 py-3 rounded-xl bg-slateDark-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-phoenix-500"
-                  />
-                </div>
-              </div>
-
-              <button
-                type="submit"
-                disabled={isSigningIn}
-                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-phoenix-500 to-phoenix-600 hover:from-phoenix-600 hover:to-phoenix-700 disabled:opacity-50 text-white font-extrabold text-sm shadow-lg shadow-phoenix-600/30 transition"
-              >
-                {isSigningIn ? 'Signing In...' : 'Sign In to Hope Dealers'}
-              </button>
-            </form>
-            </div>
-          ) : (
-            <form onSubmit={handleQuickCodeLogin} className="space-y-4">
-              <p className="text-xs text-slate-400 leading-relaxed">
-                Heading out on a street walk right now? Enter your name and the{' '}
-                <span className="text-phoenix-300 font-semibold">
-                  Hope Dealers Team Code
-                </span>{' '}
-                to start logging immediately.
-              </p>
-
-              <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1.5">
-                  Your Name (Recorder)
+                  Your Full Name
                 </label>
                 <div className="relative">
                   <UserCheck className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
@@ -280,37 +194,59 @@ export const LoginModal: React.FC<LoginModalProps> = ({
                     required
                     value={volunteerName}
                     onChange={(e) => setVolunteerName(e.target.value)}
-                    placeholder="e.g., Sarah Jenkins"
+                    placeholder="Enter your full name"
                     className="w-full pl-10 pr-4 py-3 rounded-xl bg-slateDark-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-phoenix-500"
                   />
                 </div>
               </div>
+            )}
 
-              <div>
-                <label className="block text-xs font-bold text-slate-300 mb-1.5">
-                  Team Access Code
-                </label>
-                <div className="relative">
-                  <KeyRound className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
-                  <input
-                    type="text"
-                    required
-                    value={enteredTeamCode}
-                    onChange={(e) => setEnteredTeamCode(e.target.value)}
-                    placeholder="e.g., HOPE2026"
-                    className="w-full pl-10 pr-4 py-3 rounded-xl bg-slateDark-950 border border-slate-700 text-sm text-white uppercase tracking-wider placeholder-slate-500 focus:outline-none focus:border-phoenix-500"
-                  />
-                </div>
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                Email Address
+              </label>
+              <div className="relative">
+                <Mail className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="Enter your email address"
+                  className="w-full pl-10 pr-4 py-3 rounded-xl bg-slateDark-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-phoenix-500"
+                />
               </div>
+            </div>
 
-              <button
-                type="submit"
-                className="w-full py-3.5 rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 hover:from-emerald-600 hover:to-emerald-700 text-white font-extrabold text-sm shadow-lg shadow-emerald-600/30 transition"
-              >
-                Start Logging as Volunteer
-              </button>
-            </form>
-          )}
+            <div>
+              <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                Password
+              </label>
+              <div className="relative">
+                <Lock className="w-4 h-4 text-slate-500 absolute left-3.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="password"
+                  required
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="••••••••••"
+                  className="w-full pl-10 pr-4 py-3 rounded-xl bg-slateDark-950 border border-slate-700 text-sm text-white placeholder-slate-500 focus:outline-none focus:border-phoenix-500"
+                />
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={isSigningIn}
+              className="w-full py-3.5 rounded-xl bg-gradient-to-r from-phoenix-500 to-phoenix-600 hover:from-phoenix-600 hover:to-phoenix-700 disabled:opacity-50 text-white font-extrabold text-sm shadow-lg shadow-phoenix-600/30 transition"
+            >
+              {isSigningIn
+                ? 'Please wait...'
+                : mode === 'signup'
+                ? 'Create Volunteer Account'
+                : 'Sign In to Hope Dealers'}
+            </button>
+          </form>
         </div>
       </div>
     </div>

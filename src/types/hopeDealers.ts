@@ -7,7 +7,6 @@ export interface UserAccount {
   firebaseUid?: string;
   name: string;
   email: string;
-  password?: string;
   role: UserRole;
   ecosystemRole?: HopeDealersAppRole;
   phone?: string;
@@ -158,7 +157,6 @@ export interface CloudConfig {
   supabaseUrl: string;
   supabaseAnonKey: string;
   customWebhookUrl?: string;
-  teamAccessCode: string;
   lbsPerTrashBag: number;
   lastSyncedAt?: string;
 }

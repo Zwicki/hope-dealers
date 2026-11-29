@@ -7,7 +7,6 @@ import {
   WalkSession,
 } from './types/hopeDealers';
 import {
-  loadCurrentSession,
   loadDatabase,
   normalizeWalkInteractions,
   pullFromRemoteCloud,
@@ -32,12 +31,8 @@ import {
 
 export function App() {
   const [dbState, setDbState] = useState<AppDatabaseState>(() => loadDatabase());
-  const [currentUser, setCurrentUser] = useState<UserAccount | null>(() =>
-    loadCurrentSession()
-  );
-  const [activeTab, setActiveTab] = useState<ActiveTab>(() =>
-    loadCurrentSession() ? 'walk' : 'impact'
-  );
+  const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
+  const [activeTab, setActiveTab] = useState<ActiveTab>('impact');
   const [isLoginModalOpen, setIsLoginModalOpen] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean>(
     typeof navigator !== 'undefined' ? navigator.onLine : true
@@ -96,6 +91,9 @@ export function App() {
       if (account) {
         setCurrentUser(account);
         saveCurrentSession(account);
+      } else {
+        setCurrentUser(null);
+        saveCurrentSession(null);
       }
     });
     return () => unsub();
@@ -318,7 +316,7 @@ export function App() {
     );
     if (currentUser && currentUser.id === updatedUser.id) {
       setCurrentUser(updatedUser);
-      localStorage.setItem('hope_dealers_current_user', JSON.stringify(updatedUser));
+      saveCurrentSession(updatedUser);
     }
   };
 
@@ -515,8 +513,6 @@ export function App() {
       <LoginModal
         isOpen={isLoginModalOpen}
         onClose={() => setIsLoginModalOpen(false)}
-        users={dbState.users}
-        teamAccessCode={dbState.cloudConfig.teamAccessCode}
         onLoginSuccess={handleLoginSuccess}
       />
     </div>
